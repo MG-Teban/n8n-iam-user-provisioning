@@ -1,0 +1,535 @@
+{
+  "name": "IAM - User Provisioning (Microsoft Entra ID)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hr/new-user",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000001",
+      "name": "Webhook - HR New User",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "hr-new-user-webhook"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Node 2: Input Validation\n// Validates required fields and normalizes input data\n// ============================================================\n\nconst items = $input.all();\nconst payload = items[0].json.body || items[0].json;\n\nconst requiredFields = [\n  'firstName',\n  'lastName',\n  'email',\n  'department',\n  'jobTitle',\n  'roleTemplate'\n];\n\n// Validate required fields\nfor (const field of requiredFields) {\n  if (!payload[field] || String(payload[field]).trim() === '') {\n    throw new Error(`Validation failed: missing required field '${field}'`);\n  }\n}\n\n// Validate email format\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nif (!emailRegex.test(payload.email)) {\n  throw new Error(`Validation failed: invalid email format '${payload.email}'`);\n}\n\n// Validate roleTemplate is uppercase\nconst allowedRoles = ['ENGINEER', 'HR', 'FINANCE', 'MANAGER', 'CONTRACTOR'];\nconst normalizedRole = String(payload.roleTemplate).toUpperCase().trim();\nif (!allowedRoles.includes(normalizedRole)) {\n  throw new Error(`Validation failed: unknown roleTemplate '${payload.roleTemplate}'. Allowed: ${allowedRoles.join(', ')}`);\n}\n\n// Normalize data\npayload.email = payload.email.toLowerCase().trim();\npayload.firstName = payload.firstName.trim();\npayload.lastName = payload.lastName.trim();\npayload.roleTemplate = normalizedRole;\npayload.mailNickname = `${payload.firstName.toLowerCase()}.${payload.lastName.toLowerCase()}`;\npayload.displayName = `${payload.firstName} ${payload.lastName}`;\npayload.validatedAt = new Date().toISOString();\n\nreturn [{ json: payload }];\n"
+      },
+      "id": "a1b2c3d4-0002-0002-0002-000000000002",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Node 3: RBAC Mapping\n// Maps roleTemplate to Entra ID groups and M365 license\n// ============================================================\n\nconst items = $input.all();\nconst payload = items[0].json;\n\n// Role-to-access profile mapping (references config/role_map.json)\nconst roleMap = {\n  ENGINEER: {\n    groups: [\n      { id: 'devops-group-id', name: 'DevOps Engineers' },\n      { id: 'vpn-group-id', name: 'VPN Users' },\n      { id: 'dev-tools-group-id', name: 'Developer Tools' }\n    ],\n    license: 'E3',\n    licenseSkuId: '05e9a617-0261-4cee-bb44-138d3ef5d965',\n    mfaRequired: true\n  },\n  HR: {\n    groups: [\n      { id: 'hr-group-id', name: 'Human Resources' },\n      { id: 'hr-tools-group-id', name: 'HR Tools Access' }\n    ],\n    license: 'E1',\n    licenseSkuId: '18181a46-0d4e-45cd-891e-60aabd171b4e',\n    mfaRequired: true\n  },\n  FINANCE: {\n    groups: [\n      { id: 'finance-group-id', name: 'Finance Team' },\n      { id: 'finance-readonly-group-id', name: 'Finance Read-Only' }\n    ],\n    license: 'E3',\n    licenseSkuId: '05e9a617-0261-4cee-bb44-138d3ef5d965',\n    mfaRequired: true\n  },\n  MANAGER: {\n    groups: [\n      { id: 'managers-group-id', name: 'Managers' },\n      { id: 'reports-group-id', name: 'Reporting Access' }\n    ],\n    license: 'E3',\n    licenseSkuId: '05e9a617-0261-4cee-bb44-138d3ef5d965',\n    mfaRequired: true\n  },\n  CONTRACTOR: {\n    groups: [\n      { id: 'contractors-group-id', name: 'External Contractors' }\n    ],\n    license: 'F1',\n    licenseSkuId: '50f60901-3181-4b75-8a2c-4c8e4c1d5a72',\n    mfaRequired: true\n  }\n};\n\nconst accessProfile = roleMap[payload.roleTemplate];\nif (!accessProfile) {\n  throw new Error(`RBAC mapping failed: no profile found for role '${payload.roleTemplate}'`);\n}\n\n// AI validation hook: flag suspicious role/department combos\nconst suspiciousCombos = [\n  { role: 'ENGINEER', department: 'HR' },\n  { role: 'FINANCE', department: 'IT' }\n];\n\nconst isSuspicious = suspiciousCombos.some(\n  c => c.role === payload.roleTemplate && c.department.toUpperCase() === payload.department.toUpperCase()\n);\n\npayload.accessProfile = accessProfile;\npayload.rbacMappedAt = new Date().toISOString();\npayload.requiresManualReview = isSuspicious;\n\nif (isSuspicious) {\n  console.log(`[RBAC WARNING] Suspicious role/department combo: ${payload.roleTemplate} in ${payload.department}`);\n}\n\nreturn [{ json: payload }];\n"
+      },
+      "id": "a1b2c3d4-0003-0003-0003-000000000003",
+      "name": "RBAC Mapping",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://login.microsoftonline.com/{{ $vars.TENANT_ID }}/oauth2/v2.0/token",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "client_id", "value": "={{ $vars.GRAPH_CLIENT_ID }}" },
+            { "name": "client_secret", "value": "={{ $vars.GRAPH_CLIENT_SECRET }}" },
+            { "name": "grant_type", "value": "client_credentials" },
+            { "name": "scope", "value": "https://graph.microsoft.com/.default" }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0004-0004-0004-000000000004",
+      "name": "Get Graph API Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Merge Graph token into the provisioning payload\n// ============================================================\n\nconst tokenData = $('Get Graph API Token').first().json;\nconst payload = $('RBAC Mapping').first().json;\n\npayload.graphAccessToken = tokenData.access_token;\npayload.tokenExpiresIn = tokenData.expires_in;\n\nreturn [{ json: payload }];\n"
+      },
+      "id": "a1b2c3d4-0005-0005-0005-000000000005",
+      "name": "Merge Token + Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/users",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.graphAccessToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": []
+        },
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"accountEnabled\": true,\n  \"displayName\": \"{{ $json.displayName }}\",\n  \"mailNickname\": \"{{ $json.mailNickname }}\",\n  \"userPrincipalName\": \"{{ $json.email }}\",\n  \"givenName\": \"{{ $json.firstName }}\",\n  \"surname\": \"{{ $json.lastName }}\",\n  \"jobTitle\": \"{{ $json.jobTitle }}\",\n  \"department\": \"{{ $json.department }}\",\n  \"officeLocation\": \"{{ $json.location }}\",\n  \"employeeId\": \"{{ $json.employeeId }}\",\n  \"passwordProfile\": {\n    \"forceChangePasswordNextSignIn\": true,\n    \"password\": \"TempP@ss{{ $json.employeeId }}!\"\n  },\n  \"usageLocation\": \"US\"\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a1b2c3d4-0006-0006-0006-000000000006",
+      "name": "Create User in Entra ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1440, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Node 6: Extract User ID from Graph API response\n// Also handles error detection\n// ============================================================\n\nconst items = $input.all();\nconst createdUser = items[0].json;\nconst originalPayload = $('Merge Token + Payload').first().json;\n\nif (!createdUser.id) {\n  throw new Error(`User creation failed: ${JSON.stringify(createdUser.error || createdUser)}`);\n}\n\n// Merge created user data with original payload\nconst merged = {\n  ...originalPayload,\n  userId: createdUser.id,\n  userPrincipalName: createdUser.userPrincipalName,\n  createdDateTime: createdUser.createdDateTime || new Date().toISOString(),\n  provisioningStatus: 'user_created'\n};\n\nconsole.log(`[IAM] User created successfully: ${merged.email} | ID: ${merged.userId}`);\n\nreturn [{ json: merged }];\n"
+      },
+      "id": "a1b2c3d4-0007-0007-0007-000000000007",
+      "name": "Extract User ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 300]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Prepare group assignment items — one item per group\n// ============================================================\n\nconst payload = $input.first().json;\nconst groups = payload.accessProfile.groups;\n\n// Return one item per group, each carrying the full payload + the current group\nreturn groups.map(group => ({\n  json: {\n    ...payload,\n    currentGroup: group\n  }\n}));\n"
+      },
+      "id": "a1b2c3d4-0008-0008-0008-000000000008",
+      "name": "Prepare Group Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1920, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.microsoft.com/v1.0/groups/{{ $json.currentGroup.id }}/members/$ref",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.graphAccessToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"@odata.id\": \"https://graph.microsoft.com/v1.0/directoryObjects/{{ $json.userId }}\"\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0009-0009-0009-000000000009",
+      "name": "Assign Group",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2160, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Aggregate group assignment results\n// ============================================================\n\nconst allItems = $input.all();\nconst firstItem = allItems[0].json;\n\n// Check if any group assignment failed\nconst failedGroups = allItems.filter(item => item.json.error || item.json.statusCode >= 400);\n\nconst result = {\n  ...firstItem,\n  groupsAssigned: allItems.length - failedGroups.length,\n  groupsFailed: failedGroups.length,\n  provisioningStatus: failedGroups.length === 0 ? 'groups_assigned' : 'groups_partial',\n  requiresManualReview: firstItem.requiresManualReview || failedGroups.length > 0\n};\n\nif (failedGroups.length > 0) {\n  console.log(`[IAM WARNING] ${failedGroups.length} group assignment(s) failed for user ${firstItem.email}`);\n}\n\nreturn [{ json: result }];\n"
+      },
+      "id": "a1b2c3d4-0010-0010-0010-000000000010",
+      "name": "Aggregate Group Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2400, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $json.userId }}/assignLicense",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.graphAccessToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"addLicenses\": [\n    {\n      \"skuId\": \"{{ $json.accessProfile.licenseSkuId }}\",\n      \"disabledPlans\": []\n    }\n  ],\n  \"removeLicenses\": []\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0011-0011-0011-000000000011",
+      "name": "Assign License",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2640, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Merge license result — continue even if license fails (log warning)\n// ============================================================\n\nconst items = $input.all();\nconst item = items[0].json;\nconst prevPayload = $('Aggregate Group Results').first().json;\n\nconst licenseError = item.error || (item.statusCode >= 400);\n\nconst result = {\n  ...prevPayload,\n  licenseAssigned: !licenseError,\n  licenseStatus: licenseError ? 'FAILED' : 'ASSIGNED',\n  provisioningStatus: 'license_processed'\n};\n\nif (licenseError) {\n  console.log(`[IAM WARNING] License assignment failed for ${prevPayload.email}: ${JSON.stringify(item.error)}`);\n}\n\nreturn [{ json: result }];\n"
+      },
+      "id": "a1b2c3d4-0012-0012-0012-000000000012",
+      "name": "Process License Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2880, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.managerEmail }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0013-0013-0013-000000000013",
+      "name": "Has Manager?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3120, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $json.managerEmail }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.graphAccessToken }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0014-0014-0014-000000000014",
+      "name": "Get Manager ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [3360, 180],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $('Process License Result').first().json.userId }}/manager/$ref",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Process License Result').first().json.graphAccessToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"@odata.id\": \"https://graph.microsoft.com/v1.0/users/{{ $json.id }}\"\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0015-0015-0015-000000000015",
+      "name": "Assign Manager",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [3600, 180],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// ============================================================\n// Merge manager assignment path (with or without manager)\n// ============================================================\n\n// Try to get data from either path\nlet payload;\ntry {\n  payload = $('Process License Result').first().json;\n} catch (e) {\n  payload = $input.first().json;\n}\n\npayload.provisioningStatus = 'manager_processed';\n\nreturn [{ json: payload }];\n"
+      },
+      "id": "a1b2c3d4-0016-0016-0016-000000000016",
+      "name": "Continue After Manager",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3840, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SCIM_BASE_URL }}/scim/v2/Users",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SCIM_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/scim+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"],\n  \"userName\": \"{{ $json.email }}\",\n  \"active\": true,\n  \"name\": {\n    \"givenName\": \"{{ $json.firstName }}\",\n    \"familyName\": \"{{ $json.lastName }}\",\n    \"formatted\": \"{{ $json.displayName }}\"\n  },\n  \"emails\": [\n    {\n      \"value\": \"{{ $json.email }}\",\n      \"primary\": true\n    }\n  ],\n  \"title\": \"{{ $json.jobTitle }}\",\n  \"department\": \"{{ $json.department }}\"\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0017-0017-0017-000000000017",
+      "name": "SaaS Provisioning (SCIM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4080, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \":white_check_mark: *New User Provisioned*\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*New user provisioned successfully*\\n• *Name:* {{ $('Continue After Manager').first().json.displayName }}\\n• *Email:* {{ $('Continue After Manager').first().json.email }}\\n• *Role:* {{ $('Continue After Manager').first().json.roleTemplate }}\\n• *Department:* {{ $('Continue After Manager').first().json.department }}\\n• *License:* {{ $('Continue After Manager').first().json.accessProfile.license }}\\n• *Groups:* {{ $('Continue After Manager').first().json.groupsAssigned }} assigned\\n• *Review Required:* {{ $('Continue After Manager').first().json.requiresManualReview }}\"\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0018-0018-0018-000000000018",
+      "name": "Slack Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4320, 180],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SIEM_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-API-Key",
+              "value": "={{ $vars.SIEM_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"USER_PROVISIONED\",\n  \"timestamp\": \"{{ new Date().toISOString() }}\",\n  \"actor\": \"n8n-iam-automation\",\n  \"target_user\": {\n    \"id\": \"{{ $('Continue After Manager').first().json.userId }}\",\n    \"email\": \"{{ $('Continue After Manager').first().json.email }}\",\n    \"displayName\": \"{{ $('Continue After Manager').first().json.displayName }}\",\n    \"department\": \"{{ $('Continue After Manager').first().json.department }}\"\n  },\n  \"actions\": [\n    \"user_created\",\n    \"groups_assigned\",\n    \"license_assigned\",\n    \"manager_assigned\",\n    \"saas_provisioned\"\n  ],\n  \"result\": {\n    \"status\": \"{{ $('Continue After Manager').first().json.provisioningStatus }}\",\n    \"groupsAssigned\": \"{{ $('Continue After Manager').first().json.groupsAssigned }}\",\n    \"groupsFailed\": \"{{ $('Continue After Manager').first().json.groupsFailed }}\",\n    \"licenseAssigned\": \"{{ $('Continue After Manager').first().json.licenseAssigned }}\",\n    \"requiresManualReview\": \"{{ $('Continue After Manager').first().json.requiresManualReview }}\"\n  },\n  \"compliance\": {\n    \"nist_control\": \"AC-2\",\n    \"iso_control\": \"A.9.2.1\"\n  }\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0019-0019-0019-000000000019",
+      "name": "Audit Log (SIEM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [4320, 420],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"success\",\n  \"message\": \"User provisioned successfully\",\n  \"data\": {\n    \"userId\": \"{{ $('Continue After Manager').first().json.userId }}\",\n    \"email\": \"{{ $('Continue After Manager').first().json.email }}\",\n    \"displayName\": \"{{ $('Continue After Manager').first().json.displayName }}\",\n    \"roleTemplate\": \"{{ $('Continue After Manager').first().json.roleTemplate }}\",\n    \"groupsAssigned\": {{ $('Continue After Manager').first().json.groupsAssigned }},\n    \"licenseAssigned\": {{ $('Continue After Manager').first().json.licenseAssigned }},\n    \"requiresManualReview\": {{ $('Continue After Manager').first().json.requiresManualReview }},\n    \"provisionedAt\": \"{{ new Date().toISOString() }}\"\n  }\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1b2c3d4-0020-0020-0020-000000000020",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [4560, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"error\",\n  \"message\": \"{{ $json.message || 'Provisioning failed' }}\",\n  \"code\": \"PROVISIONING_ERROR\",\n  \"timestamp\": \"{{ new Date().toISOString() }}\"\n}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "a1b2c3d4-0021-0021-0021-000000000021",
+      "name": "Error Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [720, 520]
+    }
+  ],
+  "connections": {
+    "Webhook - HR New User": {
+      "main": [
+        [{ "node": "Validate Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [{ "node": "RBAC Mapping", "type": "main", "index": 0 }]
+      ]
+    },
+    "RBAC Mapping": {
+      "main": [
+        [{ "node": "Get Graph API Token", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Graph API Token": {
+      "main": [
+        [{ "node": "Merge Token + Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Token + Payload": {
+      "main": [
+        [{ "node": "Create User in Entra ID", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create User in Entra ID": {
+      "main": [
+        [{ "node": "Extract User ID", "type": "main", "index": 0 }],
+        [{ "node": "Error Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract User ID": {
+      "main": [
+        [{ "node": "Prepare Group Items", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Group Items": {
+      "main": [
+        [{ "node": "Assign Group", "type": "main", "index": 0 }]
+      ]
+    },
+    "Assign Group": {
+      "main": [
+        [{ "node": "Aggregate Group Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Aggregate Group Results": {
+      "main": [
+        [{ "node": "Assign License", "type": "main", "index": 0 }]
+      ]
+    },
+    "Assign License": {
+      "main": [
+        [{ "node": "Process License Result", "type": "main", "index": 0 }],
+        [{ "node": "Process License Result", "type": "main", "index": 0 }]
+      ]
+    },
+    "Process License Result": {
+      "main": [
+        [{ "node": "Has Manager?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Manager?": {
+      "main": [
+        [{ "node": "Get Manager ID", "type": "main", "index": 0 }],
+        [{ "node": "Continue After Manager", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Manager ID": {
+      "main": [
+        [{ "node": "Assign Manager", "type": "main", "index": 0 }]
+      ]
+    },
+    "Assign Manager": {
+      "main": [
+        [{ "node": "Continue After Manager", "type": "main", "index": 0 }]
+      ]
+    },
+    "Continue After Manager": {
+      "main": [
+        [{ "node": "SaaS Provisioning (SCIM)", "type": "main", "index": 0 }]
+      ]
+    },
+    "SaaS Provisioning (SCIM)": {
+      "main": [
+        [
+          { "node": "Slack Notification", "type": "main", "index": 0 },
+          { "node": "Audit Log (SIEM)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Slack Notification": {
+      "main": [
+        [{ "node": "Success Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Audit Log (SIEM)": {
+      "main": [
+        [{ "node": "Success Response", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "versionId": "iam-user-provisioning-v1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "iam-provisioning-instance"
+  },
+  "id": "iam-user-provisioning",
+  "tags": [
+    { "createdAt": "2026-04-13", "updatedAt": "2026-04-13", "id": "1", "name": "IAM" },
+    { "createdAt": "2026-04-13", "updatedAt": "2026-04-13", "id": "2", "name": "Microsoft Entra ID" },
+    { "createdAt": "2026-04-13", "updatedAt": "2026-04-13", "id": "3", "name": "User Provisioning" },
+    { "createdAt": "2026-04-13", "updatedAt": "2026-04-13", "id": "4", "name": "Zero Trust" }
+  ]
+}

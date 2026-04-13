@@ -1,0 +1,47 @@
+{
+  "ENGINEER": {
+    "groups": [
+      { "id": "devops-group-id", "name": "DevOps Engineers" },
+      { "id": "vpn-group-id", "name": "VPN Users" },
+      { "id": "dev-tools-group-id", "name": "Developer Tools" }
+    ],
+    "license": "E3",
+    "mfaRequired": true,
+    "conditionalAccessPolicy": "CA-ENGINEER-POLICY"
+  },
+  "HR": {
+    "groups": [
+      { "id": "hr-group-id", "name": "Human Resources" },
+      { "id": "hr-tools-group-id", "name": "HR Tools Access" }
+    ],
+    "license": "E1",
+    "mfaRequired": true,
+    "conditionalAccessPolicy": "CA-HR-POLICY"
+  },
+  "FINANCE": {
+    "groups": [
+      { "id": "finance-group-id", "name": "Finance Team" },
+      { "id": "finance-readonly-group-id", "name": "Finance Read-Only" }
+    ],
+    "license": "E3",
+    "mfaRequired": true,
+    "conditionalAccessPolicy": "CA-FINANCE-POLICY"
+  },
+  "MANAGER": {
+    "groups": [
+      { "id": "managers-group-id", "name": "Managers" },
+      { "id": "reports-group-id", "name": "Reporting Access" }
+    ],
+    "license": "E3",
+    "mfaRequired": true,
+    "conditionalAccessPolicy": "CA-MANAGER-POLICY"
+  },
+  "CONTRACTOR": {
+    "groups": [
+      { "id": "contractors-group-id", "name": "External Contractors" }
+    ],
+    "license": "F1",
+    "mfaRequired": true,
+    "conditionalAccessPolicy": "CA-CONTRACTOR-POLICY"
+  }
+}

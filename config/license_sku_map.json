@@ -1,0 +1,26 @@
+{
+  "E1": {
+    "skuId": "18181a46-0d4e-45cd-891e-60aabd171b4e",
+    "skuPartNumber": "STANDARDPACK",
+    "displayName": "Microsoft 365 E1",
+    "description": "Basic productivity suite for frontline and office workers"
+  },
+  "E3": {
+    "skuId": "05e9a617-0261-4cee-bb44-138d3ef5d965",
+    "skuPartNumber": "ENTERPRISEPACK",
+    "displayName": "Microsoft 365 E3",
+    "description": "Full productivity suite with compliance and security tools"
+  },
+  "E5": {
+    "skuId": "06ebc4ee-1bb5-47dd-8120-11324bc54e06",
+    "skuPartNumber": "ENTERPRISEPREMIUM",
+    "displayName": "Microsoft 365 E5",
+    "description": "Advanced security, compliance, and analytics"
+  },
+  "F1": {
+    "skuId": "50f60901-3181-4b75-8a2c-4c8e4c1d5a72",
+    "skuPartNumber": "DESKLESSPACK",
+    "displayName": "Microsoft 365 F1",
+    "description": "Frontline worker and contractor access"
+  }
+}
